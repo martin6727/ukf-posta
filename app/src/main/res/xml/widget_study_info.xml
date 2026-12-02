@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Resizable from 2×1 to the whole screen; the layout follows the size (see StudyWidget). -->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/widget_description"
+    android:initialLayout="@layout/widget_study"
+    android:minWidth="180dp"
+    android:minHeight="80dp"
+    android:minResizeWidth="100dp"
+    android:minResizeHeight="40dp"
+    android:previewLayout="@layout/widget_study"
+    android:resizeMode="horizontal|vertical"
+    android:targetCellWidth="3"
+    android:targetCellHeight="1"
+    android:updatePeriodMillis="1800000"
+    android:widgetCategory="home_screen" />

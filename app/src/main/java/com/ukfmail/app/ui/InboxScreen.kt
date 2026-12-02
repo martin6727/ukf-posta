@@ -175,8 +175,9 @@ fun InboxScreen(
                         loading = vm.loading,
                         error = vm.listError,
                         loadingMore = vm.loadingMore,
-                        canMarkRead = vm.folder.role != FolderRole.SENT,
+                        canMarkRead = !com.ukfmail.app.isLocal(vm.folder.fullName) && vm.folder.role != FolderRole.SENT,
                         sentFolder = vm.folder.role == FolderRole.SENT,
+                        draftsFolder = vm.folder.fullName == com.ukfmail.app.LOCAL_DRAFTS.fullName,
                         onMenu = { scope.launch { drawer.open() } },
                         onAvatar = onSettings,
                         onOpen = { vm.open(it) },
@@ -225,6 +226,8 @@ fun InboxList(
     bottomSpace: Dp = 0.dp,
     /** Sent mail: no read state or stars, so no unread count and no filters for them. */
     sentFolder: Boolean = false,
+    /** Drafts on the phone: the same, with a count of drafts. */
+    draftsFolder: Boolean = false,
 ) {
     val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val groups = remember(messages) { messages.groupBy { dayGroup(it.date) } }
@@ -257,9 +260,9 @@ fun InboxList(
     ) {
         item(key = "header") {
             Column(Modifier.onSizeChanged { headerPx = it.height }) {
-                InboxHeader(folderName, hello, userName, unread, onMenu, onAvatar, sentCount = if (sentFolder) messages.size else null)
+                InboxHeader(folderName, hello, userName, unread, onMenu, onAvatar, countText = when { sentFolder -> sentLabel(messages.size); draftsFolder -> draftsLabel(messages.size); else -> null })
                 SearchField(query, onQuery)
-                if (!sentFolder) FilterRow(filter, unread, onFilter) else Spacer(Modifier.height(8.dp))
+                if (!sentFolder && !draftsFolder) FilterRow(filter, unread, onFilter) else Spacer(Modifier.height(8.dp))
             }
         }
 
@@ -274,7 +277,7 @@ fun InboxList(
             }
             messages.isEmpty() -> item(key = "empty") {
                 when {
-                    query.isNotBlank() -> EmptyState(Icons.Outlined.Search, "Nič sa nenašlo", "Hľadá sa v načítaných správach podľa odosielateľa a predmetu.")
+                    query.isNotBlank() -> EmptyState(Icons.Outlined.Search, "Nič sa nenašlo", "Hľadá sa v odosielateľovi, predmete aj v texte načítaných správ. Text nových správ sa doťahuje na pozadí cez Wi-Fi.")
                     filter == MailFilter.UNREAD -> EmptyState(Icons.Outlined.DoneAll, "Všetko prečítané", "Žiadne nové správy. Pekná práca.")
                     else -> EmptyState(Icons.Outlined.Inbox, "Žiadne správy", "Tu zatiaľ nič nie je.")
                 }
@@ -305,7 +308,7 @@ fun InboxList(
 @Composable
 private fun InboxHeader(
     folderName: String, hello: String, userName: String, unread: Int, onMenu: () -> Unit, onAvatar: () -> Unit,
-    sentCount: Int? = null,
+    countText: String? = null,
 ) {
     Box(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 16.dp)) {
@@ -333,11 +336,11 @@ private fun InboxHeader(
                 letterSpacing = (-0.8).sp,
             )
             Spacer(Modifier.height(10.dp))
-            if (sentCount != null) {
+            if (countText != null) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.AutoMirrored.Outlined.Send, null, tint = Indigo, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text(sentLabel(sentCount), fontSize = 13.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(countText, fontSize = 13.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             } else if (unread > 0) {
                 Row(
@@ -360,6 +363,13 @@ private fun InboxHeader(
             }
         }
     }
+}
+
+fun draftsLabel(n: Int) = when (n) {
+    0 -> "Rozpísané správy sa sem ukladajú samy"
+    1 -> "1 koncept"
+    in 2..4 -> "$n koncepty"
+    else -> "$n konceptov"
 }
 
 fun sentLabel(n: Int) = when (n) {

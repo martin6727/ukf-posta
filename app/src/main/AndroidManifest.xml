@@ -47,5 +47,18 @@
             android:name=".NotificationActionReceiver"
             android:exported="false" />
 
+        <!-- Home screen widget. Exported because the launcher sends it updates; it only redraws itself. -->
+        <receiver
+            android:name=".StudyWidget"
+            android:exported="true"
+            android:label="Rozvrh a pošta">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_study_info" />
+        </receiver>
+
     </application>
 </manifest>

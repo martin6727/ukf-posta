@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
 import com.ukfmail.app.ais.Exam
 import com.ukfmail.app.ais.Grade
@@ -64,6 +65,21 @@ object Notifier {
                     .putExtra(MainActivity.EXTRA_UID, m.uid),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
+            // Reply from the notification. RemoteInput needs a mutable PendingIntent; it is explicit
+            // (our own receiver, not exported), so nobody else can redirect it.
+            val replyIntent = PendingIntent.getBroadcast(
+                context, idFor(m.uid),
+                Intent(context, NotificationActionReceiver::class.java)
+                    .setAction(NotificationActionReceiver.ACTION_REPLY)
+                    .putExtra(MainActivity.EXTRA_UID, m.uid),
+                PendingIntent.FLAG_UPDATE_CURRENT or
+                    (if (android.os.Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0),
+            )
+            val reply = NotificationCompat.Action.Builder(0, "Odpovedať", replyIntent)
+                .addRemoteInput(RemoteInput.Builder(NotificationActionReceiver.KEY_REPLY).setLabel("Odpoveď pre ${m.fromName}").build())
+                .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
+                .setShowsUserInterface(false)
+                .build()
             val n = NotificationCompat.Builder(context, CHANNEL_MAIL)
                 .setSmallIcon(R.drawable.ic_stat_mail)
                 .setColor(color)
@@ -78,6 +94,7 @@ object Notifier {
                 .setGroup(GROUP)
                 .setAutoCancel(true)
                 .setContentIntent(open)
+                .addAction(reply)
                 .addAction(0, "Označiť ako prečítané", read)
                 .build()
             nm.notify(idFor(m.uid), n)
@@ -100,6 +117,25 @@ object Notifier {
             .setContentIntent(openApp(context))
             .build()
         nm.notify(SUMMARY_ID, summary)
+    }
+
+    /** Replaces the mail's notification while (and after) a reply from it is sent. */
+    fun showReplyResult(context: Context, uid: String, ok: Boolean?, text: String) {
+        if (!allowed(context)) return
+        val b = NotificationCompat.Builder(context, CHANNEL_MAIL)
+            .setSmallIcon(R.drawable.ic_stat_mail)
+            .setColor(ContextCompat.getColor(context, R.color.accent))
+            .setContentTitle(when (ok) { null -> "Odosielam odpoveď…"; true -> "Odpoveď odoslaná"; false -> "Odpoveď neodoslaná" })
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setAutoCancel(true)
+            .setGroup(GROUP)
+            .setContentIntent(openApp(context))
+        if (ok == null) b.setProgress(0, 0, true).setOngoing(false)
+        if (ok == true) b.setTimeoutAfter(6_000)
+        NotificationManagerCompat.from(context).notify(idFor(uid), b.build())
     }
 
     fun showLoginProblem(context: Context) {
@@ -180,13 +216,25 @@ object Notifier {
 
 class NotificationActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != ACTION_MARK_READ) return
         val uid = intent.getStringExtra(MainActivity.EXTRA_UID) ?: return
-        Notifier.cancel(context, listOf(uid))
-        MailCheck.markRead(context, uid)
+        when (intent.action) {
+            ACTION_MARK_READ -> {
+                Notifier.cancel(context, listOf(uid))
+                MailCheck.markRead(context, uid)
+            }
+            ACTION_REPLY -> {
+                val text = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(KEY_REPLY)?.toString()?.trim()
+                if (text.isNullOrEmpty()) return
+                // The reply field spins until the notification is updated, so show progress right away.
+                Notifier.showReplyResult(context, uid, ok = null, text = text)
+                QuickReply.enqueue(context, uid, text)
+            }
+        }
     }
 
     companion object {
         const val ACTION_MARK_READ = "com.ukfmail.app.MARK_READ"
+        const val ACTION_REPLY = "com.ukfmail.app.REPLY"
+        const val KEY_REPLY = "reply_text"
     }
 }

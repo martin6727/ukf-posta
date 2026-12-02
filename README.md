@@ -26,6 +26,8 @@ An unofficial Android app for UKF Nitra students: student email (studentmail.ukf
 - **Folders** (Inbox, Sent, Drafts, Trash, Spam and your own) with unread counts, in the side menu. With POP3, which has no folders on the server, **Odoslané** (Sent) keeps a copy of everything sent from the app on the phone.
 - **Reading** HTML and plain-text mail, with embedded images and attachments you can open. Images from the internet stay hidden until you tap **Zobraziť**. Links open only when you tap them; a mail can't open pages or other apps by itself.
 - **Writing** new mail, reply, reply all and forward, with attachments up to the server's 15 MB limit. Recipients become bubbles like in Gmail, and people you've written to before are suggested as you type (diacritics don't matter: "stef" finds Štefan). Pick the **Od** (From) address from the ones you add in settings.
+- **Drafts, undo and quick reply.** What you write is saved as a draft on its own, sending can be undone for five seconds, and you can reply straight from the notification.
+- **Home-screen widget** with the lesson that's on or next (crossed-out and cancelled ones left out), and unread mail. It resizes from 2×1 up.
 - **Dark mode** that follows the phone.
 
 ### AiS2
@@ -33,6 +35,7 @@ An unofficial Android app for UKF Nitra students: student email (studentmail.ukf
 The tab bar at the bottom switches between **Pošta**, **Rozvrh**, **Skúšky** and **Známky**. AiS2 uses the same login as the mail; if yours differs, the app asks for it once.
 
 - **Rozvrh**: the week from AiS2's own calendar export, day by day, with the lesson that's on now (and how long it has left), the next one, rooms, teachers and breaks.
+- **Your own notes in the timetable**: hold a lesson to add a note to it, cross it out once, or cross it out to the end of the semester (it can be put back). **Vyhľadať dátum** finds any date, typed or in a month calendar, and lets you write a note into that day. Notes stay on the phone.
 - **Skúšky**: signed-up, available and past exam terms. Tap one for the room, examiners, capacity and deadlines, and to sign up or sign off.
 - **Známky**: grades per semester with credits, the average and how many credits you have so far.
 - **Notifications** (checked hourly): a new grade, new exam terms, and a reminder the day before an exam you're signed up for.

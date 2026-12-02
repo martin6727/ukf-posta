@@ -132,6 +132,7 @@ class EventScanWorker(context: Context, params: WorkerParameters) : CoroutineWor
         try {
             mail.connect()
             EventScan.scan(applicationContext, mail)
+            com.ukfmail.app.StudyWidget.update(applicationContext)
             Result.success()
         } catch (e: Exception) {
             if (runAttemptCount < 2) Result.retry() else Result.success()

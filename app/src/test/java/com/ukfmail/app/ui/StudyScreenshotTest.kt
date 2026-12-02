@@ -123,6 +123,32 @@ class StudyScreenshotTest {
     @Test fun scheduleRectorDayOff() { night(); paparazzi.snapshot { AppTheme { Frame(Tab.SCHEDULE) { ScheduleContent(timetable, updated, false, null, false, "", { _, _ -> }, {}, now,
         listOf(com.ukfmail.app.events.StudyEvent(com.ukfmail.app.events.EventKind.FREE_DAY, java.time.LocalDate.of(2026, 11, 10), null, java.time.LocalTime.of(12, 0), "Rektorské voľno", snippet = "", mailUid = "m4", mailSubject = ""))) } } } }
 
+    /** The same day with the user's own notes, one lesson crossed out once and one to the end of the semester. */
+    private val mine = timetable.lessons(now.toLocalDate(), now.toLocalDate()).let { (a, b, c) ->
+        com.ukfmail.app.events.MyPlan().strike(a).withNote(b, "Priniesť notebook a hotové zadanie č. 3").removeToSemesterEnd(c)
+            .withDayNote(now.toLocalDate(), "Po škole kúpiť lístok na vlak")
+            .withDayNote(java.time.LocalDate.of(2026, 11, 20), "Odovzdať projekt")
+    }
+    private val planned = com.ukfmail.app.events.Plans.day(now.toLocalDate(), timetable.lessons(now.toLocalDate(), now.toLocalDate()), emptyList(), mine)
+
+    @Composable
+    private fun MySchedule() = Frame(Tab.SCHEDULE) { ScheduleContent(timetable, updated, false, null, false, "", { _, _ -> }, {}, now, mine = mine) }
+
+    @Composable
+    private fun SheetFrame(content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) =
+        Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) { androidx.compose.foundation.layout.Column(Modifier.padding(20.dp), content = content) }
+
+    @Composable
+    private fun Lesson(i: Int) = SheetFrame { LessonEditor(planned.lessons[i], planned.lessons[i].note.orEmpty(), {}, {}, {}, {}, {}) }
+
+    @Test fun scheduleMineLight() = paparazzi.snapshot { AppTheme { MySchedule() } }
+    @Test fun scheduleMineDark() { night(); paparazzi.snapshot { AppTheme { MySchedule() } } }
+    @Test fun lessonSheetNote() = paparazzi.snapshot { AppTheme { Lesson(1) } }
+    @Test fun lessonSheetStruckDark() { night(); paparazzi.snapshot { AppTheme { Lesson(0) } } }
+    @Test fun dayNoteSheet() = paparazzi.snapshot { AppTheme { SheetFrame { DayNoteEditor(now.toLocalDate(), "Kúpiť lístok", {}, null) {} } } }
+    @Test fun dateSheetLight() = paparazzi.snapshot { AppTheme { SheetFrame { DateFinder(timetable, mine, java.time.LocalDate.of(2026, 11, 20), now.toLocalDate(), {}, {}) } } }
+    @Test fun dateSheetDark() { night(); paparazzi.snapshot { AppTheme { SheetFrame { DateFinder(timetable, mine, java.time.LocalDate.of(2026, 11, 11), now.toLocalDate(), {}, {}) } } } }
+
     @Test fun scheduleLight() = paparazzi.snapshot { AppTheme { Schedule() } }
     @Test fun scheduleDark() { night(); paparazzi.snapshot { AppTheme { Schedule() } } }
     @Test fun examsLight() = paparazzi.snapshot { AppTheme { Exams() } }

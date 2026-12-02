@@ -15,6 +15,8 @@ import com.ukfmail.app.ais.StudyData
 import com.ukfmail.app.ais.StudySheet
 import com.ukfmail.app.events.EventScan
 import com.ukfmail.app.events.MailEventStore
+import com.ukfmail.app.events.MyPlan
+import com.ukfmail.app.events.MyPlanStore
 import androidx.work.WorkManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -41,6 +43,16 @@ class StudyViewModel(app: Application) : AndroidViewModel(app) {
     private val eventStore = MailEventStore(app)
     /** What mail says about days: days off, cancelled lessons, excursions, tests. */
     var mailEvents by mutableStateOf(eventStore.events()); private set
+
+    private val myStore = MyPlanStore(app)
+    /** The user's own notes and crossed-out lessons. */
+    var mine by mutableStateOf(myStore.load()); private set
+
+    fun changeMine(change: (MyPlan) -> MyPlan) {
+        mine = change(mine)
+        myStore.save(mine)
+        viewModelScope.launch(Dispatchers.IO) { StudyWidget.update(getApplication()) }
+    }
 
     init {
         // Reload whenever a mail scan finishes.
@@ -85,6 +97,7 @@ class StudyViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val fresh = ais { repo.fetch(it, store.aisSheet) }
                 data = fresh
+                withContext(Dispatchers.IO) { StudyWidget.update(getApplication()) }
                 needsLogin = false
                 store.aisError = null
                 if (fresh.sheets.isEmpty()) error = "AiS2 neukazuje žiadne štúdium."

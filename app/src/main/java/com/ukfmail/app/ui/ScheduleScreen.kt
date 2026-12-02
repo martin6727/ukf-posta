@@ -3,11 +3,12 @@ package com.ukfmail.app.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -16,16 +17,20 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Coffee
+import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.EventBusy
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Place
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Today
+import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -56,6 +61,7 @@ import com.ukfmail.app.ais.Timetable
 import com.ukfmail.app.events.DayPlan
 import com.ukfmail.app.events.EventKind
 import com.ukfmail.app.events.Holidays
+import com.ukfmail.app.events.MyPlan
 import com.ukfmail.app.events.PlannedLesson
 import com.ukfmail.app.events.Plans
 import com.ukfmail.app.events.StudyEvent
@@ -72,6 +78,7 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
+import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlinx.coroutines.delay
 
@@ -95,6 +102,8 @@ fun ScheduleScreen(vm: StudyViewModel, onOpenMail: (String) -> Unit = {}) {
         now = now,
         events = vm.mailEvents,
         onOpenMail = onOpenMail,
+        mine = vm.mine,
+        onChangeMine = vm::changeMine,
     )
 }
 
@@ -118,24 +127,40 @@ fun ScheduleContent(
     now: LocalDateTime,
     events: List<StudyEvent> = emptyList(),
     onOpenMail: (String) -> Unit = {},
+    mine: MyPlan = MyPlan(),
+    onChangeMine: ((MyPlan) -> MyPlan) -> Unit = {},
 ) {
     val today = now.toLocalDate()
     // On a weekend the next week is more useful than the one ending.
     val baseMonday = today.with(DayOfWeek.MONDAY).let { if (today.dayOfWeek.value >= 6) it.plusWeeks(1) else it }
     var weekOffset by rememberSaveable { mutableIntStateOf(0) }
     val monday = baseMonday.plusWeeks(weekOffset.toLong())
-    val week = remember(timetable, monday) { timetable.lessons(monday, monday.plusDays(6)) }
-    val weekendUsed = week.any { it.start.dayOfWeek.value >= 6 }
-    val days = (0 until if (weekendUsed) 7 else 5).map { monday.plusDays(it.toLong()) }
+    val allWeek = remember(timetable, monday) { timetable.lessons(monday, monday.plusDays(6)) }
+    val week = remember(allWeek, mine) { allWeek.filterNot(mine::isRemoved) }
     var picked by rememberSaveable { mutableStateOf<String?>(null) }
+    // The weekend shows up when something is on it, or when it was looked up.
+    val weekendUsed = allWeek.any { it.start.dayOfWeek.value >= 6 } ||
+        listOf(monday.plusDays(5), monday.plusDays(6)).any { it in mine.dayNotes || it.toString() == picked }
+    val days = (0 until if (weekendUsed) 7 else 5).map { monday.plusDays(it.toLong()) }
     val selected = picked?.let { LocalDate.parse(it) }?.takeIf { it in days }
         ?: days.firstOrNull { it == today } ?: days.first()
-    val lessons = week.filter { it.start.toLocalDate() == selected }
-    val plan = remember(lessons, events, selected) { Plans.day(selected, lessons, events) }
+    val lessons = allWeek.filter { it.start.toLocalDate() == selected }
+    val plan = remember(lessons, events, selected, mine) { Plans.day(selected, lessons, events, mine) }
     // Days with something from mail (or a public holiday) get a pink dot in the strip.
     val marked = remember(events, days) {
         days.filter { d -> Holidays.on(d).isNotEmpty() || events.any { it.date == d && it.kind != EventKind.CANCELLED } }.toSet() +
-            days.filter { d -> Plans.day(d, week.filter { it.start.toLocalDate() == d }, events).lessons.any { it.cancelled } }
+            days.filter { d -> Plans.day(d, week.filter { it.start.toLocalDate() == d }, events).lessons.any { it.off != null } }
+    }
+    // Days with the user's own note get an amber one.
+    val noted = remember(mine, days, week) {
+        days.filter { it in mine.dayNotes }.toSet() + week.filter { mine.note(it) != null }.map { it.start.toLocalDate() }
+    }
+    var held by remember { mutableStateOf<PlannedLesson?>(null) }
+    var noteDay by remember { mutableStateOf<LocalDate?>(null) }
+    var findDate by remember { mutableStateOf(false) }
+    fun show(d: LocalDate) {
+        weekOffset = ChronoUnit.WEEKS.between(baseMonday, d.with(DayOfWeek.MONDAY)).toInt()
+        picked = d.toString()
     }
     val active = plan.lessons.filter { !it.cancelled }.map { it.lesson }
 
@@ -147,12 +172,23 @@ fun ScheduleContent(
             Spacer(Modifier.height(6.dp))
             Text(daySummary(selected, today, active, now, plan), fontSize = 14.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(16.dp))
-            WeekStrip(days, selected, today, week, marked, onPick = { picked = it.toString() },
+            WeekStrip(days, selected, today, week, marked, noted, onPick = { picked = it.toString() },
                 onPrev = { weekOffset--; picked = null }, onNext = { weekOffset++; picked = null })
         },
     ) {
         if (studyStatus(!timetable.isEmpty, loading, error, needsLogin, suggestedLogin, onSignIn, onRefresh)) return@StudyFrame
-        item(key = "gap-top") { Spacer(Modifier.height(10.dp)) }
+        item(key = "tools") {
+            LazyRow(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item { Pill("Vyhľadať dátum", active = false, onClick = { findDate = true }) { PillIcon(Icons.Outlined.Search) } }
+                item { Pill("Poznámka", active = false, onClick = { noteDay = selected }) { PillIcon(Icons.Outlined.EditNote) } }
+                if (weekOffset != 0) item { Pill("Dnes", active = false, onClick = { weekOffset = 0; picked = null }) { PillIcon(Icons.Outlined.Today) } }
+            }
+        }
+        plan.myNote?.let { n ->
+            item(key = "my-note") {
+                MyNote(n, Modifier.padding(horizontal = 16.dp, vertical = 5.dp).clip(RoundedCornerShape(14.dp)).clickable { noteDay = selected })
+            }
+        }
         plan.freeDays.forEach { f -> item(key = "free-${f.title}-${f.mailUid}") { FreeDayBanner(f, onOpenMail) } }
         val items = (plan.lessons.map { DayItem.Class(it) } + plan.notes.map { DayItem.Note(it) }).sortedBy { it.at }
         when {
@@ -174,13 +210,54 @@ fun ScheduleContent(
                                 if (gap >= 20) item(key = "break-$i") { BreakRow(gap) }
                             }
                             if (!it.p.cancelled) lastEnd = l.end
-                            item(key = "l-$i-${l.start}") { LessonCard(l, now, it.p.off, onOpenMail) }
+                            item(key = "l-$i-${l.start}") { LessonCard(it.p, now, onOpenMail) { held = it.p } }
                         }
                         is DayItem.Note -> item(key = "n-$i-${it.e.mailUid}") { NoteCard(it.e, onOpenMail) }
                     }
                 }
             }
         }
+        plan.removed.forEachIndexed { i, l ->
+            item(key = "r-$i-${l.start}") { RemovedRow(l) { onChangeMine { it.restore(l) } } }
+        }
+        // Only until it's used for the first time.
+        if (mine.isEmpty && plan.lessons.isNotEmpty()) item(key = "hint") { HoldHint() }
+    }
+
+    held?.let { p ->
+        LessonSheet(
+            p,
+            onNote = { text -> onChangeMine { it.withNote(p.lesson, text) } },
+            onStrike = { onChangeMine { it.strike(p.lesson) } },
+            onRemove = { onChangeMine { it.removeToSemesterEnd(p.lesson) } },
+            onRestore = { onChangeMine { it.restore(p.lesson) } },
+            onDismiss = { held = null },
+        )
+    }
+    noteDay?.let { d ->
+        DayNoteSheet(d, mine.dayNotes[d], onNote = { text -> onChangeMine { it.withDayNote(d, text) } }, onDismiss = { noteDay = null })
+    }
+    if (findDate) {
+        DateSheet(
+            timetable, mine, selected, today,
+            onShow = { findDate = false; show(it) },
+            onNote = { findDate = false; show(it); noteDay = it },
+            onDismiss = { findDate = false },
+        )
+    }
+}
+
+@Composable
+private fun PillIcon(icon: androidx.compose.ui.graphics.vector.ImageVector) =
+    Icon(icon, null, Modifier.size(17.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+
+@Composable
+private fun HoldHint() {
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Row(Modifier.padding(horizontal = 24.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Outlined.TouchApp, null, Modifier.size(15.dp), tint = muted)
+        Spacer(Modifier.width(8.dp))
+        Text("Podrž hodinu a pridaj k nej oznam alebo ju vyškrtni.", fontSize = 12.5.sp, lineHeight = 17.sp, color = muted)
     }
 }
 
@@ -288,6 +365,7 @@ private fun WeekStrip(
     today: LocalDate,
     week: List<Lesson>,
     marked: Set<LocalDate>,
+    noted: Set<LocalDate>,
     onPick: (LocalDate) -> Unit,
     onPrev: () -> Unit,
     onNext: () -> Unit,
@@ -322,7 +400,8 @@ private fun WeekStrip(
                             Box(Modifier.size(4.dp).clip(CircleShape).background(if (isSel) Color.White else Indigo))
                         }
                         if (d in marked) Box(Modifier.size(4.dp).clip(CircleShape).background(if (isSel) Color.White else Pink))
-                        if (count == 0 && d !in marked) Spacer(Modifier.size(4.dp))
+                        if (d in noted) Box(Modifier.size(4.dp).clip(CircleShape).background(if (isSel) Color.White else Amber))
+                        if (count == 0 && d !in marked && d !in noted) Spacer(Modifier.size(4.dp))
                     }
                 }
             }
@@ -333,8 +412,10 @@ private fun WeekStrip(
 }
 
 @Composable
-private fun LessonCard(l: Lesson, now: LocalDateTime, off: StudyEvent? = null, onOpenMail: (String) -> Unit = {}) {
-    val cancelled = off != null
+private fun LessonCard(p: PlannedLesson, now: LocalDateTime, onOpenMail: (String) -> Unit, onHold: () -> Unit) {
+    val l = p.lesson
+    val off = p.off
+    val cancelled = p.cancelled
     val ongoing = !cancelled && !now.isBefore(l.start) && now.isBefore(l.end)
     val past = cancelled || !now.isBefore(l.end)
     val startsIn = Duration.between(now, l.start).toMinutes()
@@ -354,12 +435,23 @@ private fun LessonCard(l: Lesson, now: LocalDateTime, off: StudyEvent? = null, o
         }
         Row(
             Modifier.weight(1f).clip(RoundedCornerShape(22.dp)).background(bg)
-                .then(if (off != null && off.mailUid.isNotBlank()) Modifier.clickable { onOpenMail(off.mailUid) } else Modifier)
+                .combinedClickable(
+                    onLongClickLabel = "Oznam alebo vyškrtnutie",
+                    onLongClick = onHold,
+                    onClick = {
+                        if (off != null && off.mailUid.isNotBlank()) onOpenMail(off.mailUid)
+                        else if (p.note != null) onHold()
+                    },
+                )
         ) {
             Box(Modifier.width(5.dp).fillMaxHeight().background(if (past) SolidMuted else avatarBrush(l.title)))
             Column(Modifier.padding(horizontal = 14.dp, vertical = 13.dp)) {
                 if (off != null) {
                     Tag(if (off.kind == EventKind.FREE_DAY) off.title else "Odpadá", if (off.kind == EventKind.FREE_DAY) Emerald else Rose, filled = true)
+                    Spacer(Modifier.height(8.dp))
+                }
+                else if (p.struck) {
+                    Tag("Vyškrtnuté", Rose, filled = true)
                     Spacer(Modifier.height(8.dp))
                 }
                 if (ongoing || soon) {
@@ -390,6 +482,10 @@ private fun LessonCard(l: Lesson, now: LocalDateTime, off: StudyEvent? = null, o
                 if (off != null && off.kind == EventKind.CANCELLED) {
                     Spacer(Modifier.height(8.dp))
                     MailQuote(off, muted)
+                }
+                p.note?.let {
+                    Spacer(Modifier.height(9.dp))
+                    MyNote(it)
                 }
                 if (ongoing) {
                     Spacer(Modifier.height(10.dp))
@@ -461,7 +557,7 @@ private fun daySummary(day: LocalDate, today: LocalDate, lessons: List<Lesson>, 
     val off = plan.lessons.count { it.cancelled }
     if (lessons.isEmpty()) return if (off > 0) "$prefix voľno · všetky hodiny odpadajú" else "$prefix voľno"
     val n = lessons.size
-    val word = when (n) { 1 -> "hodina"; in 2..4 -> "hodiny"; else -> "hodín" }
+    val word = lessonWord(n)
     if (day == today) {
         val next = lessons.firstOrNull { it.end.isAfter(now) } ?: return "$prefix $n $word · na dnes hotovo"
         if (!next.start.isAfter(now)) return "$prefix $n $word · práve máš ${next.title}"

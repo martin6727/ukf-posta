@@ -47,7 +47,12 @@ data class Draft(
     val inReplyTo: String? = null,
     val references: String? = null,
     val attachments: List<DraftAttachment> = emptyList(),
+    /** Set once the draft is saved on the phone (Koncepty). */
+    val draftId: String? = null,
 )
+
+/** A mail waiting a few seconds before it really goes, so it can be taken back. */
+data class PendingSend(val draft: Draft, val from: String)
 
 enum class MailFilter(val label: String) { ALL("Všetky"), UNREAD("Neprečítané"), FLAGGED("S hviezdičkou"), ATTACHMENTS("S prílohou") }
 
@@ -56,13 +61,26 @@ private val INBOX = MailFolder("INBOX", "Doručená pošta", FolderRole.INBOX, -
 /** Sent mail kept on the phone, for accounts whose server has no Sent folder (POP3). */
 val LOCAL_SENT = MailFolder("local:sent", "Odoslané", FolderRole.SENT, -1)
 
-/** Adds the phone's own Sent folder when the server has none. */
-private fun withLocalSent(list: List<MailFolder>): List<MailFolder> =
-    if (list.any { it.role == FolderRole.SENT }) list else list + LOCAL_SENT
+/** Drafts kept on the phone; always there, since the app saves drafts locally. */
+val LOCAL_DRAFTS = MailFolder("local:drafts", "Koncepty", FolderRole.DRAFTS, -1)
+
+fun isLocal(folder: String) = folder.startsWith("local:")
+
+/** Adds the phone's own Sent folder when the server has none, and the phone's drafts. */
+private fun withLocalSent(list: List<MailFolder>): List<MailFolder> {
+    val withSent = if (list.any { it.role == FolderRole.SENT }) list else list + LOCAL_SENT
+    val drafts = if (list.any { it.role == FolderRole.DRAFTS }) LOCAL_DRAFTS.copy(name = "Koncepty v telefóne") else LOCAL_DRAFTS
+    return withSent + drafts
+}
 
 class MailViewModel(app: Application) : AndroidViewModel(app) {
     private val store = Store(app)
     private val sent = SentStore(app)
+    private val drafts = DraftStore(app)
+    private val index = MailIndex(app)
+
+    /** Mail text for search, by uid (lowercase, no diacritics). */
+    private var indexText by mutableStateOf<Map<String, String>>(emptyMap())
     private val lock = Mutex()
     private var service: MailService? = null
 
@@ -95,6 +113,9 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
     var bodyError by mutableStateOf<String?>(null); private set
     var showRemote by mutableStateOf(false)
     var sending by mutableStateOf(false); private set
+    /** The mail counting down before it goes ("Vrátiť späť" is offered meanwhile). */
+    var pendingSend by mutableStateOf<PendingSend?>(null); private set
+    private var sendJob: Job? = null
 
     /** One-shot message for the snackbar. */
     var toast by mutableStateOf<String?>(null)
@@ -116,6 +137,8 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         refresh(initial = true)
+        viewModelScope.launch { indexText = withContext(Dispatchers.IO) { index.all() } }
+        MailIndex.enqueue(app)
     }
 
     // --- connection ---
@@ -149,15 +172,18 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refresh(initial: Boolean = false) {
         if (refreshing || loading) return
-        if (folder.fullName == LOCAL_SENT.fullName) {
+        if (isLocal(folder.fullName)) {
             listError = null
             canLoadMore = false
             if (messages.isEmpty()) loading = true else refreshing = true
+            val target = folder.fullName
             viewModelScope.launch {
                 try {
-                    val list = withContext(Dispatchers.IO) { sent.all().map { it.toHeader() } }
+                    val list = withContext(Dispatchers.IO) {
+                        if (target == LOCAL_DRAFTS.fullName) drafts.all().map { it.toHeader() } else sent.all().map { it.toHeader() }
+                    }
                     if (!initial && messages.isNotEmpty()) kotlinx.coroutines.delay(350) // let the pull indicator show
-                    messages = list
+                    if (folder.fullName == target) messages = list
                     contacts = sent.contacts()
                 } finally {
                     loading = false; refreshing = false
@@ -175,7 +201,10 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
                 oldestIndex = start
                 canLoadMore = start > 1
                 if (initial) loadFolders()
-                if (target.role == FolderRole.INBOX) Notifier.cancelSummary(getApplication())
+                if (target.role == FolderRole.INBOX) {
+                    Notifier.cancelSummary(getApplication())
+                    rememberSenders(list)
+                }
             } catch (e: Exception) {
                 listError = fail(e)
             } finally {
@@ -194,12 +223,21 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
                 messages = messages + applyLocalSeen(list).filter { n -> messages.none { it.uid == n.uid } }
                 oldestIndex = start
                 canLoadMore = start > 1
+                if (target.role == FolderRole.INBOX) rememberSenders(list)
             } catch (e: Exception) {
                 toast = fail(e)
             } finally {
                 loadingMore = false
             }
         }
+    }
+
+    /** People who wrote in become suggestions too (after those the user wrote to). */
+    private suspend fun rememberSenders(list: List<MailHeader>) {
+        withContext(Dispatchers.IO) {
+            sent.rememberSenders(list.map { Triple(it.fromName, it.fromEmail, it.date) }, senderOptions)
+        }
+        contacts = sent.contacts()
     }
 
     private suspend fun loadFolders() {
@@ -225,17 +263,25 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         get() {
             val q = query.trim()
             // Sent mail shows no filters, so one picked in another folder must not hide it.
-            val base = when (if (folder.role == FolderRole.SENT) MailFilter.ALL else filter) {
+            val base = when (if (folder.role == FolderRole.SENT || isLocal(folder.fullName)) MailFilter.ALL else filter) {
                 MailFilter.ALL -> messages
                 MailFilter.UNREAD -> messages.filter { !it.seen }
                 MailFilter.FLAGGED -> messages.filter { it.flagged }
                 MailFilter.ATTACHMENTS -> messages.filter { it.hasAttachments }
             }
             if (q.isEmpty()) return base
+            // Sender, subject and the mail's text, all without diacritics ("skuska" finds "Skúška").
+            val fq = SentStore.fold(q)
+            val text = indexText
             return base.filter {
-                it.subject.contains(q, true) || it.fromName.contains(q, true) || it.fromEmail.contains(q, true)
+                SentStore.fold(it.subject).contains(fq) || SentStore.fold(it.fromName).contains(fq) ||
+                    it.fromEmail.contains(q, true) || text[it.uid]?.contains(fq) == true
             }
         }
+
+    /** True when the text of some loaded mail has not been read for search yet. */
+    val searchIncomplete: Boolean
+        get() = query.isNotBlank() && !isLocal(folder.fullName) && messages.any { it.uid !in indexText }
 
     private fun applyLocalSeen(list: List<MailHeader>): List<MailHeader> {
         if (store.protocol != Protocol.POP3) return list
@@ -256,6 +302,11 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun open(h: MailHeader) {
+        if (h.folder == LOCAL_DRAFTS.fullName) {
+            // A draft opens for writing, not reading.
+            drafts.get(h.uid)?.let { compose(it.toDraft()) } ?: run { toast = "Koncept sa nenašiel"; refresh() }
+            return
+        }
         stack.add(Screen.Read(h))
         if (h.folder == LOCAL_SENT.fullName) {
             openJob?.cancel()
@@ -278,9 +329,15 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 body = b
                 updateHeader(h.uid) { it.copy(seen = true) }
+                if (h.uid !in indexText) {
+                    indexText = withContext(Dispatchers.IO) { index.put(h.uid, b); index.all() }
+                }
                 if (store.protocol == Protocol.POP3) store.popSeen = store.popSeen + h.uid
                 Notifier.cancel(getApplication(), listOf(h.uid))
-                store.knownUnread = store.knownUnread - h.uid
+                if (h.uid in store.knownUnread) {
+                    store.knownUnread = store.knownUnread - h.uid
+                    withContext(Dispatchers.IO) { StudyWidget.update(getApplication()) } // its unread count
+                }
             } catch (e: Exception) {
                 bodyError = fail(e)
             }
@@ -303,7 +360,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun toggleSeen(h: MailHeader) {
-        if (h.folder == LOCAL_SENT.fullName) return
+        if (isLocal(h.folder)) return
         val target = !h.seen
         updateHeader(h.uid) { it.copy(seen = target) }
         viewModelScope.launch {
@@ -318,7 +375,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun toggleFlag(h: MailHeader) {
-        if (h.folder == LOCAL_SENT.fullName) return
+        if (isLocal(h.folder)) return
         val target = !h.flagged
         updateHeader(h.uid) { it.copy(flagged = target) }
         viewModelScope.launch {
@@ -335,6 +392,11 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         if (h.folder == LOCAL_SENT.fullName) {
             sent.remove(h.uid)
             toast = "Správa zmazaná"
+            return
+        }
+        if (h.folder == LOCAL_DRAFTS.fullName) {
+            drafts.remove(h.uid)
+            toast = "Koncept zmazaný"
             return
         }
         viewModelScope.launch {
@@ -368,24 +430,25 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
     fun reply(all: Boolean) {
         val b = body ?: return
         val h = b.header
-        val to = b.replyTo ?: Recipients.format(h.fromName.takeIf { it != h.fromEmail }, h.fromEmail)
-        val me = ownAddress.lowercase()
+        val to = Replies.to(b)
+        val mine = senderOptions.map { it.lowercase() }
         val cc = if (all) (b.to + b.cc)
-            .filter { me.isBlank() || !it.lowercase().contains(me) }
+            .filter { e -> mine.none { e.lowercase().contains(it) } }
             .filter { !to.contains(it, ignoreCase = true) }
             .joinToString(", ") else ""
         compose(
             Draft(
                 to = to,
                 cc = cc,
-                subject = prefixed("Re: ", h.subject),
-                body = "\n\n" + quote(b),
+                subject = Replies.prefixed("Re: ", h.subject),
+                body = "\n\n" + Replies.quote(b),
                 inReplyTo = b.messageId,
-                references = listOfNotNull(b.references, b.messageId).joinToString(" ").ifBlank { null },
+                references = Replies.references(b),
             )
         )
     }
 
+    /** Forwards with the original attachments: they are downloaded first, then the draft opens. */
     fun forward() {
         val b = body ?: return
         val h = b.header
@@ -398,18 +461,25 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
             if (b.to.isNotEmpty()) append("Komu: ${b.to.joinToString(", ")}\n")
             append("\n").append(b.plainText)
         }
-        compose(Draft(subject = prefixed("Fwd: ", h.subject), body = text))
-        if (b.attachments.isNotEmpty()) toast = "Prílohy sa pri preposlaní neprikladajú automaticky"
-    }
-
-    private fun prefixed(prefix: String, subject: String) =
-        if (subject.startsWith(prefix.trim(), ignoreCase = true)) subject else prefix + subject
-
-    private fun quote(b: MailBody): String {
-        val fmt = SimpleDateFormat("d. M. yyyy 'o' H:mm", Locale.forLanguageTag("sk"))
-        val who = b.header.fromName.ifBlank { b.header.fromEmail }
-        val head = "Dňa ${fmt.format(Date(b.header.date))} $who napísal(a):\n"
-        return head + b.plainText.lines().joinToString("\n") { "> $it" }
+        val base = Draft(subject = Replies.prefixed("Fwd: ", h.subject), body = text)
+        if (b.attachments.isEmpty() || isLocal(h.folder)) {
+            compose(base); return
+        }
+        toast = if (b.attachments.size == 1) "Pripravujem prílohu…" else "Pripravujem ${b.attachments.size} prílohy…"
+        viewModelScope.launch {
+            try {
+                val dir = File(getApplication<Application>().cacheDir, "forward/${h.uid.hashCode()}")
+                val atts = b.attachments.map { a ->
+                    val f = mail { it.saveAttachment(h.folder, h.uid, a.index, dir) }
+                    DraftAttachment(Uri.fromFile(f), a.name, f.length(), a.mimeType)
+                }
+                toast = null
+                compose(base.copy(attachments = atts))
+            } catch (e: Exception) {
+                compose(base)
+                toast = "Prílohy sa nepodarilo pripojiť: ${fail(e)}"
+            }
+        }
     }
 
     fun attachmentFor(uri: Uri): DraftAttachment {
@@ -425,70 +495,143 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         return DraftAttachment(uri, name, size, cr.getType(uri) ?: "application/octet-stream")
     }
 
-    fun send(draft: Draft, from: String, onSent: () -> Unit) {
-        if (sending) return
-        val creds = store.credentials ?: return
-        val fromAddr = from.trim().ifBlank { "${creds.user}@student.ukf.sk" }
-        if (draft.to.isBlank()) {
-            toast = "Doplň adresáta"; return
-        }
-        if (draft.attachments.sumOf { it.size } > 14 * 1024 * 1024) {
-            toast = "Prílohy sú väčšie ako 15 MB, server ich neprijme"; return
-        }
-        sending = true
+    // --- drafts ---
+
+    /** Saves and discards run one at a time, so a late save can't bring back a discarded draft. */
+    private val draftLock = Mutex()
+    private val discarded = mutableSetOf<String>()
+
+    /** Saves the draft on the phone (Koncepty); [onSaved] gets its id. */
+    fun saveDraft(draft: Draft, from: String, announce: Boolean = false, onSaved: (String) -> Unit = {}) {
         viewModelScope.launch {
-            try {
-                val cr = getApplication<Application>().contentResolver
-                val files = withContext(Dispatchers.IO) {
-                    draft.attachments.map { a ->
-                        val bytes = cr.openInputStream(a.uri)?.use { it.readBytes() } ?: throw IOException("Prílohu ${a.name} sa nedá načítať")
-                        OutgoingAttachment(a.name, a.mimeType, bytes)
-                    }
-                }
-                mail {
-                    it.send(
-                        OutgoingMail(
-                            from = fromAddr, fromName = store.displayName,
-                            to = draft.to, cc = draft.cc, subject = draft.subject, body = draft.body,
-                            inReplyTo = draft.inReplyTo, references = draft.references, attachments = files,
-                        )
-                    )
-                }
-                if (store.emailAddress.isNullOrBlank()) store.emailAddress = fromAddr
-                val now = System.currentTimeMillis()
-                withContext(Dispatchers.IO) {
-                    if (folders.any { it.fullName == LOCAL_SENT.fullName }) {
-                        sent.add(
-                            SentMail(
-                                id = "s$now", date = now, from = fromAddr, fromName = store.displayName,
-                                to = draft.to, cc = draft.cc, subject = draft.subject, body = draft.body,
-                                attachments = draft.attachments.map { it.name to it.size },
-                            )
-                        )
-                    } else {
-                        sent.remember(draft.to, now); sent.remember(draft.cc, now)
-                    }
-                }
-                contacts = sent.contacts()
-                toast = "Odoslané"
-                onSent()
-                if (folder.role == FolderRole.SENT) refresh()
-            } catch (e: Exception) {
-                toast = fail(e)
-            } finally {
-                sending = false
+            val id = draftLock.withLock {
+                if (draft.draftId != null && draft.draftId in discarded) return@launch
+                withContext(Dispatchers.IO) { drafts.save(draft, from) }
+            }
+            onSaved(id)
+            if (announce) toast = "Uložené do konceptov"
+            if (folder.fullName == LOCAL_DRAFTS.fullName) refresh()
+        }
+    }
+
+    fun discardDraft(id: String?) {
+        if (id == null) return
+        viewModelScope.launch {
+            draftLock.withLock {
+                discarded += id
+                withContext(Dispatchers.IO) { drafts.remove(id) }
+            }
+            toast = "Správa zahodená"
+            if (folder.fullName == LOCAL_DRAFTS.fullName) refresh()
+        }
+    }
+
+    // --- sending ---
+
+    /**
+     * Takes the mail for sending and returns true if the writing screen can close. The mail is kept as
+     * a draft first, then waits [UNDO_MS] so "Vrátiť späť" can take it back, then goes. If sending
+     * fails, it stays in Koncepty.
+     */
+    fun send(draft: Draft, from: String): Boolean {
+        val creds = store.credentials ?: return false
+        val fromAddr = from.trim().ifBlank { "${creds.user}@student.ukf.sk" }
+        when {
+            draft.to.isBlank() -> { toast = "Doplň adresáta"; return false }
+            draft.attachments.sumOf { it.size } > 14 * 1024 * 1024 -> { toast = "Prílohy sú väčšie ako 15 MB, server ich neprijme"; return false }
+            pendingSend != null || sending -> { toast = "Chvíľu počkaj, odosiela sa predchádzajúca správa"; return false }
+        }
+        viewModelScope.launch {
+            val saved = draftLock.withLock { withContext(Dispatchers.IO) { drafts.save(draft, fromAddr).let { drafts.get(it) } } }
+            val d = saved?.toDraft() ?: draft
+            pendingSend = PendingSend(d, fromAddr)
+            sendJob = launch {
+                kotlinx.coroutines.delay(UNDO_MS)
+                pendingSend = null
+                deliver(d, fromAddr)
             }
         }
+        return true
+    }
+
+    /** "Vrátiť späť": the mail doesn't go and opens again for writing. */
+    fun undoSend() {
+        val p = pendingSend ?: return
+        sendJob?.cancel()
+        pendingSend = null
+        compose(p.draft)
+    }
+
+    private suspend fun deliver(draft: Draft, fromAddr: String) {
+        sending = true
+        try {
+            val cr = getApplication<Application>().contentResolver
+            val files = withContext(Dispatchers.IO) {
+                draft.attachments.map { a ->
+                    val bytes = cr.openInputStream(a.uri)?.use { it.readBytes() } ?: throw IOException("Prílohu ${a.name} sa nedá načítať")
+                    OutgoingAttachment(a.name, a.mimeType, bytes)
+                }
+            }
+            mail {
+                it.send(
+                    OutgoingMail(
+                        from = fromAddr, fromName = store.displayName,
+                        to = draft.to, cc = draft.cc, subject = draft.subject, body = draft.body,
+                        inReplyTo = draft.inReplyTo, references = draft.references, attachments = files,
+                    )
+                )
+            }
+            if (store.emailAddress.isNullOrBlank()) store.emailAddress = fromAddr
+            val now = System.currentTimeMillis()
+            withContext(Dispatchers.IO) {
+                if (folders.any { it.fullName == LOCAL_SENT.fullName }) {
+                    val id = "s$now"
+                    sent.add(
+                        SentMail(
+                            id = id, date = now, from = fromAddr, fromName = store.displayName,
+                            to = draft.to, cc = draft.cc, subject = draft.subject, body = draft.body,
+                            attachments = draft.attachments.map { it.name to it.size },
+                        )
+                    )
+                    index.put(mapOf(id to draft.body))
+                } else {
+                    sent.remember(draft.to, now); sent.remember(draft.cc, now)
+                }
+                draft.draftId?.let { drafts.remove(it) }
+            }
+            contacts = sent.contacts()
+            indexText = withContext(Dispatchers.IO) { index.all() }
+            toast = "Odoslané"
+        } catch (e: Exception) {
+            toast = fail(e).trimEnd('.') + ". Správa ostala v konceptoch."
+        } finally {
+            sending = false
+            if (isLocal(folder.fullName) || folder.role == FolderRole.SENT) refresh()
+        }
+    }
+
+    // --- local Drafts folder ---
+
+    private fun SavedDraft.toHeader(): MailHeader {
+        val first = Recipients.split(to).firstOrNull()
+        val more = Recipients.split("$to,$cc").size - 1
+        return MailHeader(
+            uid = id, folder = LOCAL_DRAFTS.fullName,
+            fromName = first?.let { "Pre: " + Recipients.display(it) + if (more > 0) " +$more" else "" } ?: "Koncept bez adresáta",
+            fromEmail = first?.let { Recipients.email(it) }.orEmpty(),
+            subject = subject.ifBlank { body.trim().lineSequence().firstOrNull()?.take(80)?.ifBlank { null } ?: "(bez predmetu)" },
+            date = updated, seen = true, flagged = false, hasAttachments = attachments.isNotEmpty(),
+        )
     }
 
     // --- local Sent folder ---
 
     /** List row: shows who it went to, like other mail apps do in Sent. */
     private fun SentMail.toHeader(): MailHeader {
-        val first = runCatching { javax.mail.internet.InternetAddress.parse(to, false).firstOrNull() }.getOrNull()
-        val email = first?.address.orEmpty()
-        val name = first?.personal?.ifBlank { null } ?: email.ifBlank { to }
-        val more = runCatching { javax.mail.internet.InternetAddress.parse("$to,$cc".trim(','), false).size - 1 }.getOrDefault(0)
+        val first = Recipients.split(to).firstOrNull()
+        val email = first?.let { Recipients.email(it) }.orEmpty()
+        val name = first?.let { Recipients.display(it) } ?: to
+        val more = (Recipients.split("$to,$cc").size - 1).coerceAtLeast(0)
         return MailHeader(
             uid = id, folder = LOCAL_SENT.fullName,
             fromName = "Pre: $name" + if (more > 0) " +$more" else "",
@@ -500,7 +643,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Reading view: from me, to them; replying goes to the recipients. */
     private fun SentMail.toBody(listHeader: MailHeader): MailBody {
-        val split = { s: String -> s.split(',', ';').map { it.trim() }.filter { it.isNotEmpty() } }
+        val split = { s: String -> Recipients.split(s) }
         val text = buildString {
             append(body)
             if (attachments.isNotEmpty()) {
@@ -526,6 +669,11 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
             openJob?.cancel()
         }
         return true
+    }
+
+    companion object {
+        /** How long "Vrátiť späť" is offered after tapping Odoslať. */
+        const val UNDO_MS = 5_000L
     }
 
     override fun onCleared() {

@@ -149,6 +149,33 @@ class SentStore(context: Context) {
         })
     }
 
+    /**
+     * People who wrote to the user, as suggestions too. They get count 0, so anyone the user has
+     * written to ranks above them. Automatic senders (noreply, AiS, Moodle…) and own addresses are skipped.
+     */
+    @Synchronized
+    fun rememberSenders(senders: List<Triple<String?, String, Long>>, own: Collection<String>) {
+        val mine = own.map { it.trim().lowercase() }.toSet()
+        val byEmail = contacts().associateBy { it.email.lowercase() }.toMutableMap()
+        var changed = false
+        for ((name, rawEmail, time) in senders) {
+            val email = rawEmail.trim().lowercase()
+            if ('@' !in email || email in mine || AUTOMATIC.containsMatchIn(email)) continue
+            val old = byEmail[email]
+            if (old == null) {
+                byEmail[email] = Contact(email, name?.trim()?.ifBlank { null }?.takeIf { it.lowercase() != email }, 0, time)
+                changed = true
+            } else if (old.name == null && !name.isNullOrBlank() && name.lowercase() != email) {
+                byEmail[email] = old.copy(name = name.trim()); changed = true
+            }
+        }
+        if (!changed) return
+        val keep = byEmail.values.sortedWith(compareByDescending<Contact> { it.count > 0 }.thenByDescending { it.last }).take(MAX_CONTACTS)
+        write(contactsFile, JSONArray().apply {
+            keep.forEach { put(JSONObject().put("email", it.email).put("name", it.name ?: "").put("count", it.count).put("last", it.last)) }
+        })
+    }
+
     @Synchronized
     fun clear() {
         mailsFile.delete()
@@ -180,6 +207,7 @@ class SentStore(context: Context) {
     }
 
     companion object {
+        private val AUTOMATIC = Regex("no-?reply|neodpovedat|mailer-daemon|postmaster|notifications?@|moodle|^ais@|bounce", RegexOption.IGNORE_CASE)
         private const val MAX_MAILS = 500
         private const val MAX_CONTACTS = 300
 

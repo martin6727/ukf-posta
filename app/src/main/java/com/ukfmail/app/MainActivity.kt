@@ -44,6 +44,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.ukfmail.app.ais.AisRepo
 import com.ukfmail.app.events.EventScan
 import com.ukfmail.app.events.MailEventStore
+import com.ukfmail.app.events.MyPlanStore
 import com.ukfmail.app.mail.MailService
 import com.ukfmail.app.mail.Protocol
 import com.ukfmail.app.ui.AppTheme
@@ -158,6 +159,17 @@ class MainActivity : ComponentActivity() {
 
         LaunchedEffect(vm.toast) {
             vm.toast?.let { snackbar.showSnackbar(it); vm.toast = null }
+        }
+        // While a mail counts down before it goes: "Vrátiť späť". The snackbar goes when the mail does.
+        LaunchedEffect(vm.pendingSend) {
+            val p = vm.pendingSend ?: return@LaunchedEffect
+            val to = Recipients.split(p.draft.to).firstOrNull()?.let { Recipients.display(it) }.orEmpty()
+            val r = snackbar.showSnackbar(
+                message = if (to.isBlank()) "Odosiela sa…" else "Odosiela sa pre $to…",
+                actionLabel = "Vrátiť späť",
+                duration = androidx.compose.material3.SnackbarDuration.Indefinite,
+            )
+            if (r == androidx.compose.material3.SnackbarResult.ActionPerformed) vm.undoSend()
         }
         LaunchedEffect(vm.loginRejected) {
             if (vm.loginRejected) signOut("Heslo už nefunguje. Prihlás sa znova.")
@@ -275,7 +287,13 @@ class MainActivity : ComponentActivity() {
         File(cacheDir, "attachments").deleteRecursively()
         AisRepo(this).clear()
         MailEventStore(this).clear()
+        // A changed password signs the user out too; their own notes must survive that.
+        if (message == null) MyPlanStore(this).clear()
         SentStore(this).clear()
+        Thread { StudyWidget.update(applicationContext) }.start()
+        DraftStore(this).clear()
+        MailIndex(this).clear()
+        File(cacheDir, "forward").deleteRecursively()
         AisCheck.schedule(this)
         viewModelStore.clear()
         loginMessage = message

@@ -2,4 +2,8 @@
     <color name="accent">#5B5EF4</color>
     <color name="accent2">#8B5CF6</color>
     <color name="window_bg">#FFFFFF</color>
+    <color name="widget_bg">#FFFFFF</color>
+    <color name="widget_text">#1B1D26</color>
+    <color name="widget_muted">#6B6F80</color>
+    <color name="widget_track">#E7E8F2</color>
 </resources>

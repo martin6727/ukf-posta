@@ -1,4 +1,5 @@
 <resources>
     <string name="app_name">UKF Pošta</string>
     <string name="shortcut_settings">Notifikácie</string>
+    <string name="widget_description">Najbližšia hodina z rozvrhu a počet neprečítaných e-mailov</string>
 </resources>

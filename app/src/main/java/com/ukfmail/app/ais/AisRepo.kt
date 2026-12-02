@@ -164,5 +164,12 @@ class AisRepo(context: Context) {
         /** Winter semester runs from September to mid-February. */
         fun semesterOf(d: LocalDate): String =
             if (d.monthValue >= 9 || d.monthValue == 1 || (d.monthValue == 2 && d.dayOfMonth < 15)) "Z" else "L"
+
+        /** Last day of the semester [d] is in, with the year split as in [semesterOf]. */
+        fun semesterEnd(d: LocalDate): LocalDate = when {
+            semesterOf(d) == "L" -> LocalDate.of(d.year, 8, 31)
+            d.monthValue >= 9 -> LocalDate.of(d.year + 1, 2, 14)
+            else -> LocalDate.of(d.year, 2, 14)
+        }
     }
 }

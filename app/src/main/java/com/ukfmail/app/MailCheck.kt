@@ -74,6 +74,8 @@ class MailCheckWorker(context: Context, params: WorkerParameters) : CoroutineWor
             if (store.baselineDone && store.notificationsEnabled) Notifier.showNew(applicationContext, fresh, unread.size)
             // New mail may cancel a lesson or announce a day off: read it for the timetable.
             if (fresh.isNotEmpty() || firstRun) com.ukfmail.app.events.EventScan.enqueue(applicationContext)
+            // And for search inside messages.
+            if (fresh.isNotEmpty()) MailIndex.enqueue(applicationContext)
             // Mail read elsewhere (in the app or on a computer): its notification goes away.
             Notifier.cancel(applicationContext, known - current)
             if (current.isEmpty()) Notifier.cancelSummary(applicationContext)
@@ -83,6 +85,7 @@ class MailCheckWorker(context: Context, params: WorkerParameters) : CoroutineWor
             store.unreadCount = unread.size
             store.lastCheck = System.currentTimeMillis()
             store.lastError = null
+            StudyWidget.update(applicationContext)
             Result.success()
         } catch (e: BadLoginException) {
             store.lastError = "Prihlásenie zlyhalo. Zmenil si heslo? Prihlás sa v appke znova."

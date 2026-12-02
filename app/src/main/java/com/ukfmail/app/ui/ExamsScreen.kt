@@ -50,6 +50,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -223,7 +224,7 @@ private fun examTags(e: Exam): List<Triple<String, Color, Boolean>> = buildList 
 }
 
 @Composable
-private fun DateTile(date: LocalDate?, highlighted: Boolean) {
+internal fun DateTile(date: LocalDate?, highlighted: Boolean) {
     val fg = if (highlighted) Color.White else MaterialTheme.colorScheme.onSurface
     Column(
         Modifier.size(width = 58.dp, height = 66.dp).clip(RoundedCornerShape(18.dp))
@@ -237,9 +238,9 @@ private fun DateTile(date: LocalDate?, highlighted: Boolean) {
         if (date == null) {
             Text("?", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = fg)
         } else {
-            Text(date.dayOfWeek.getDisplayName(TextStyle.SHORT, sk).take(2).uppercase(), fontSize = 10.5.sp, color = fg.copy(alpha = 0.75f), fontWeight = FontWeight.SemiBold)
+            Text(date.dayOfWeek.getDisplayName(TextStyle.SHORT, sk).take(2).uppercase(), fontSize = 10.5.sp, lineHeight = 13.sp, color = fg.copy(alpha = 0.75f), fontWeight = FontWeight.SemiBold)
             Text(date.dayOfMonth.toString(), fontSize = 22.sp, lineHeight = 24.sp, fontWeight = FontWeight.ExtraBold, color = fg)
-            Text(date.month.getDisplayName(TextStyle.SHORT, sk).take(3).uppercase(), fontSize = 10.5.sp, color = fg.copy(alpha = 0.75f), fontWeight = FontWeight.SemiBold)
+            Text(date.month.getDisplayName(TextStyle.SHORT, sk).take(3).uppercase(), fontSize = 10.5.sp, lineHeight = 13.sp, color = fg.copy(alpha = 0.75f), fontWeight = FontWeight.SemiBold)
         }
     }
 }
@@ -337,6 +338,18 @@ private fun ExamSheet(
                 }
                 exam.upcoming && exam.full -> Text("Termín je plný.", color = Rose, fontSize = 14.sp)
             }
+            if (exam.upcoming && exam.start != null) {
+                val ctx = LocalContext.current
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = { addToCalendar(ctx, exam, detail?.getOrNull()) },
+                    shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth().height(48.dp),
+                ) {
+                    Icon(Icons.Outlined.EventAvailable, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Pridať do kalendára", fontSize = 15.sp)
+                }
+            }
         }
     }
 
@@ -392,5 +405,32 @@ private fun DetailRow(icon: ImageVector, label: String, value: String) {
             Text(label, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(value, fontSize = 15.sp, lineHeight = 20.sp)
         }
+    }
+}
+
+/**
+ * Opens the phone's calendar with the exam filled in (no calendar permission needed; the user saves it
+ * there and can add a reminder). AiS2 gives no end time, so it is set two hours after the start.
+ */
+internal fun addToCalendar(ctx: android.content.Context, exam: Exam, detail: ExamDetail?) {
+    val start = exam.start ?: return
+    val begin = start.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+    val description = buildList {
+        detail?.examiners?.takeIf { it.isNotEmpty() }?.let { add("Skúšajúci: " + it.joinToString(", ")) }
+        detail?.note?.let { add(it) }
+        add("Termín z AiS2 (${exam.code}).")
+    }.joinToString("\n")
+    val intent = android.content.Intent(android.content.Intent.ACTION_INSERT)
+        .setData(android.provider.CalendarContract.Events.CONTENT_URI)
+        .putExtra(android.provider.CalendarContract.Events.TITLE, "Skúška: ${exam.name}")
+        .putExtra(android.provider.CalendarContract.EXTRA_EVENT_BEGIN_TIME, begin)
+        .putExtra(android.provider.CalendarContract.EXTRA_EVENT_END_TIME, begin + 2 * 3_600_000L)
+        .putExtra(android.provider.CalendarContract.Events.EVENT_LOCATION, detail?.rooms?.joinToString(", ").orEmpty())
+        .putExtra(android.provider.CalendarContract.Events.DESCRIPTION, description)
+        .putExtra(android.provider.CalendarContract.Events.AVAILABILITY, android.provider.CalendarContract.Events.AVAILABILITY_BUSY)
+    try {
+        ctx.startActivity(intent)
+    } catch (e: android.content.ActivityNotFoundException) {
+        android.widget.Toast.makeText(ctx, "V telefóne nie je aplikácia kalendára", android.widget.Toast.LENGTH_LONG).show()
     }
 }

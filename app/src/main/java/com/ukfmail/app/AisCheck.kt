@@ -73,6 +73,7 @@ class AisCheckWorker(context: Context, params: WorkerParameters) : CoroutineWork
 
             store.aisBaseline = true
             store.aisError = null
+            StudyWidget.update(ctx)
             Result.success()
         } catch (e: AisLoginException) {
             store.aisError = e.message

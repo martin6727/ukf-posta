@@ -32,6 +32,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.UnfoldMore
@@ -53,6 +54,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -90,14 +92,33 @@ fun WriteScreen(vm: MailViewModel, screen: Screen.Write, snackbar: SnackbarHostS
     var from by remember { mutableStateOf(senders.firstOrNull().orEmpty()) }
     var showCc by remember { mutableStateOf(start.cc.isNotBlank()) }
     var confirmDiscard by remember { mutableStateOf(false) }
+    /** Its id in Koncepty, fixed from the start so every save of this screen updates the same draft. */
+    val draftId = remember(screen) { start.draftId ?: "d${System.currentTimeMillis()}" }
+    var lastSaved by remember(screen) { mutableStateOf(start) }
     val changed = draft != start
+    val unsaved = draft != lastSaved
+    val empty = draft.to.isBlank() && draft.cc.isBlank() && draft.subject.isBlank() && draft.body.isBlank() && draft.attachments.isEmpty()
 
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
         draft = draft.copy(attachments = draft.attachments + uris.map { vm.attachmentFor(it) })
     }
 
+    // Save a moment after typing stops, so nothing is lost if the phone kills the app.
+    LaunchedEffect(draft, from) {
+        if (!changed || !unsaved || empty) return@LaunchedEffect
+        kotlinx.coroutines.delay(1_500)
+        val toSave = draft
+        vm.saveDraft(toSave.copy(draftId = draftId), from) { lastSaved = toSave }
+    }
+
     fun close() {
-        if (changed && !vm.sending) confirmDiscard = true else vm.back()
+        when {
+            changed && !empty -> {
+                vm.saveDraft(draft.copy(draftId = draftId), from, announce = true)
+                vm.back()
+            }
+            else -> vm.back()
+        }
     }
     BackHandler { close() }
 
@@ -108,9 +129,12 @@ fun WriteScreen(vm: MailViewModel, screen: Screen.Write, snackbar: SnackbarHostS
                 title = { Text(if (start.inReplyTo != null) "Odpoveď" else "Nová správa") },
                 navigationIcon = { IconButton(onClick = { close() }) { Icon(Icons.Outlined.Close, "Zavrieť") } },
                 actions = {
+                    if (start.draftId != null || changed) {
+                        IconButton(onClick = { confirmDiscard = true }) { Icon(Icons.Outlined.Delete, "Zahodiť koncept") }
+                    }
                     IconButton(onClick = { pick.launch("*/*") }) { Icon(Icons.Outlined.AttachFile, "Priložiť súbor") }
                     GradientButton(
-                        onClick = { vm.send(draft, from) { vm.back() } },
+                        onClick = { if (vm.send(draft.copy(draftId = draftId), from)) vm.back() },
                         enabled = !vm.sending,
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.padding(end = 10.dp).height(42.dp),
@@ -189,8 +213,8 @@ fun WriteScreen(vm: MailViewModel, screen: Screen.Write, snackbar: SnackbarHostS
         AlertDialog(
             onDismissRequest = { confirmDiscard = false },
             title = { Text("Zahodiť správu?") },
-            text = { Text("Rozpísaný text sa neuloží.") },
-            confirmButton = { TextButton(onClick = { confirmDiscard = false; vm.back() }) { Text("Zahodiť") } },
+            text = { Text("Rozpísaný text sa zmaže aj z konceptov.") },
+            confirmButton = { TextButton(onClick = { confirmDiscard = false; vm.discardDraft(draftId); vm.back() }) { Text("Zahodiť") } },
             dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text("Písať ďalej") } },
         )
     }

@@ -6,9 +6,16 @@ import java.time.LocalTime
 import java.time.temporal.ChronoUnit
 import kotlin.math.abs
 
-/** A lesson with what the mail says about it. */
-data class PlannedLesson(val lesson: Lesson, val off: StudyEvent? = null) {
-    val cancelled get() = off != null
+/** A lesson with what the mail and the user say about it. */
+data class PlannedLesson(
+    val lesson: Lesson,
+    val off: StudyEvent? = null,
+    /** The user crossed out this one lesson. */
+    val struck: Boolean = false,
+    /** The user's own note. */
+    val note: String? = null,
+) {
+    val cancelled get() = off != null || struck
 }
 
 /** One day of the timetable after applying days off, cancellations and other events from mail. */
@@ -18,11 +25,15 @@ data class DayPlan(
     val freeDays: List<StudyEvent>,
     /** Excursions, tests, deadlines, and cancellations that matched no lesson. */
     val notes: List<StudyEvent>,
+    /** Lessons the user crossed out to the end of the semester; not among [lessons]. */
+    val removed: List<Lesson> = emptyList(),
+    /** The user's own note for the day. */
+    val myNote: String? = null,
 )
 
 object Plans {
 
-    fun day(date: LocalDate, lessons: List<Lesson>, events: List<StudyEvent>): DayPlan {
+    fun day(date: LocalDate, lessons: List<Lesson>, events: List<StudyEvent>, mine: MyPlan = MyPlan()): DayPlan {
         val today = events.filter { it.date == date }
             // The same notice often comes twice (oznam and AiS); one is enough.
             .distinctBy { listOf(it.kind, it.title.lowercase(), it.from, it.to, it.subjectHint.takeIf { _ -> it.kind == EventKind.CANCELLED }?.let { h -> MailEvents.fold(h).take(60) }) }
@@ -37,9 +48,12 @@ object Plans {
         for (f in free) lessons.filter { covers(f, it) }.forEach { reason.putIfAbsent(it, f) }
         val notes = today.filter { it.kind == EventKind.EVENT || it.kind == EventKind.TEST || it.kind == EventKind.DEADLINE } + unmatched
         return DayPlan(
-            lessons = lessons.map { PlannedLesson(it, reason[it]) },
+            // Mail is matched first, so a cancellation of a crossed-out lesson isn't shown as a loose note.
+            lessons = lessons.filterNot(mine::isRemoved).map { PlannedLesson(it, reason[it], mine.isStruck(it), mine.note(it)) },
             freeDays = free,
             notes = notes.sortedWith(compareBy({ it.from ?: LocalTime.MIDNIGHT }, { it.title })),
+            removed = lessons.filter(mine::isRemoved),
+            myNote = mine.dayNotes[date],
         )
     }
 
